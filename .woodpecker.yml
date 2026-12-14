@@ -1,0 +1,292 @@
+when:
+  - event: push
+    branch: main
+
+steps:
+  - name: build-mgla
+    image: git.home.arpa/homeserversltd/rust-house:house
+    commands:
+      - |
+        set -eu
+        python3 - <<'PY'
+        import urllib.request
+
+        request = urllib.request.Request(
+            "http://192.168.123.1:7100/v1/trust/ca-bundle", method="GET"
+        )
+        with urllib.request.urlopen(request, timeout=30) as response:
+            ca_bundle = response.read()
+            if response.status < 200 or response.status >= 300 or not ca_bundle:
+                raise SystemExit("build-mgla: CA bundle response was empty or unsuccessful")
+        with open("/tmp/house-ca.pem", "wb") as bundle_file:
+            bundle_file.write(ca_bundle)
+        PY
+        test -s /tmp/house-ca.pem
+        export SSL_CERT_FILE=/tmp/house-ca.pem
+        mkdir -p .release
+        rustc_info=$(rustc -Vv)
+        rustc_version=$(printf '%s\n' "$${rustc_info}" | awk '/^release: / { print $2; count++ } END { if (count != 1) exit 1 }')
+        printf '%s\n' "$${rustc_version}" | awk -F. 'NF == 3 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ { exit 0 } { exit 1 }'
+        printf "%s\n" "$${rustc_version}" > .release/rustc-version
+        env_sha=$(printf '%s\n%s\n%s\n' "$${rustc_info}" "$(cargo -V)" x86_64-unknown-linux-gnu | sha256sum | cut -d' ' -f1)
+        printf "%s\n" "$${env_sha}" > .release/env-sha
+        export CARGO_TARGET_DIR="$${PWD}/rust/target"
+        make -f Makefile.rust
+        mkdir -p dist
+        cp rust/target/release/mgla dist/mgla-x86_64
+        python3 - <<'PY'
+        import hashlib
+        from pathlib import Path
+
+        binary = Path("dist/mgla-x86_64")
+        if not binary.is_file() or not binary.stat().st_size:
+            raise SystemExit("build-mgla: Rust build did not produce dist/mgla-x86_64")
+        digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+        Path("dist/mgla-x86_64.sha256").write_bytes(
+            f"{digest}  mgla-x86_64\n".encode("ascii")
+        )
+        PY
+  - name: pool-publish-mgla
+    image: python:3.12-alpine
+    environment:
+      FORGEJO_TOKEN:
+        from_secret: FORGEJO_TOKEN
+      GITHUB_TOKEN:
+        from_secret: github_token
+      WUKONG_STAFF_SHA: 5258091d8e4d56f886d19941e64aa9b022aeef00
+    commands:
+      - |
+        set -eu
+        apk add --no-cache git
+        umask 077
+        if [ -z "$${FORGEJO_TOKEN:-}" ]; then
+          echo "pool-publish-mgla: required secret FORGEJO_TOKEN is missing" >&2
+          exit 1
+        fi
+        python3 - <<'PY'
+        import urllib.request
+
+        request = urllib.request.Request(
+            "http://192.168.123.1:7100/v1/trust/ca-bundle", method="GET"
+        )
+        with urllib.request.urlopen(request, timeout=30) as response:
+            ca_bundle = response.read()
+            if response.status < 200 or response.status >= 300 or not ca_bundle:
+                raise SystemExit("pool-publish-mgla: CA bundle response was empty or unsuccessful")
+        with open("/tmp/house-ca.pem", "wb") as bundle_file:
+            bundle_file.write(ca_bundle)
+        PY
+        test -s /tmp/house-ca.pem
+        export SSL_CERT_FILE=/tmp/house-ca.pem
+        export GIT_SSL_CAINFO=/tmp/house-ca.pem
+        export GIT_TERMINAL_PROMPT=0
+        export GIT_CONFIG_COUNT=1
+        export GIT_CONFIG_KEY_0=credential.https://git.home.arpa.helper
+        export GIT_CONFIG_VALUE_0='!f() { if [ "$${1}" = get ]; then printf "username=x-token\npassword=%s\n" "$${FORGEJO_TOKEN}"; fi; }; f'
+        budget=$${WUKONG_BOOTSTRAP_BUDGET_SECONDS:-300}
+        if [ "$${budget}" -gt 300 ]; then budget=300; fi
+        deadline=$(( $(date +%s) + budget ))
+        delay=5
+        while :; do
+          remaining=$(( deadline - $(date +%s) ))
+          if error=$(timeout "$${remaining}" sh -c '
+            git clone --no-checkout --depth 1 https://git.home.arpa/HOMESERVERSLTD/wukong-staff.git wukong-staff &&
+            git -C wukong-staff fetch --depth 1 origin "$${WUKONG_STAFF_SHA}" &&
+            git -C wukong-staff checkout --detach "$${WUKONG_STAFF_SHA}"
+          ' 2>&1 >/dev/null); then
+            break
+          else
+            status=$?
+          fi
+          remaining=$(( deadline - $(date +%s) ))
+          if [ "$${remaining}" -le 0 ]; then
+            printf '%s\n' "$${error}" >&2
+            exit "$${status}"
+          fi
+          rm -rf wukong-staff
+          wait=$${delay}
+          if [ "$${wait}" -gt "$${remaining}" ]; then wait=$${remaining}; fi
+          sleep "$${wait}"
+          if [ "$${delay}" -lt 30 ]; then delay=$(( delay * 2 )); fi
+          if [ "$${delay}" -gt 30 ]; then delay=30; fi
+          if [ "$(date +%s)" -ge "$${deadline}" ]; then
+            printf '%s\n' "$${error}" >&2
+            exit "$${status}"
+          fi
+        done
+        test "$(git -C wukong-staff rev-parse HEAD)" = "$${WUKONG_STAFF_SHA}"
+        WUKONG_MEMBER_ROOT="$${PWD}" exec sh wukong-staff/ci/mgla/pipeline.sh
+  - name: ci-outcome-mgla
+    image: python:3.12-alpine
+    backend_options:
+      docker:
+        user: "0"
+    when:
+      - status: [success, failure]
+        event: push
+        branch: main
+    environment:
+      KETHER_URL:
+        from_secret: KETHER_URL
+      FORGEJO_TOKEN:
+        from_secret: FORGEJO_TOKEN
+    commands:
+      - |
+        set -eu
+        KETHER_ENDPOINT="$${KETHER_URL:-}"
+        KETHER_ENDPOINT="$${KETHER_ENDPOINT%/}"
+        if [ -z "$${KETHER_ENDPOINT}" ]; then
+          KETHER_ENDPOINT="http://192.168.123.1:7100"
+        fi
+        export KETHER_ENDPOINT
+        python3 - <<'PY'
+        import http.client
+        import json
+        import os
+        import ssl
+        import sys
+        import tempfile
+        import urllib.error
+        import urllib.request
+        from datetime import datetime, timezone
+
+        CA_URL = "http://192.168.123.1:7100/v1/trust/ca-bundle"
+        SEAT_URL = "https://git.home.arpa/HOMESERVERSLTD/fulcrum/raw/branch/main/schema/kether.ci_pipeline_outcome.v1.json"
+        OUTCOME_PATH = "/v1/ci/pipeline-outcome"
+
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                raise urllib.error.URLError("redirect refused")
+
+        def refusal(message):
+            print(f"ci-outcome-mgla: refusal: {message}", file=sys.stderr)
+
+        def load_seat():
+            token = os.environ.get("FORGEJO_TOKEN", "")
+            ca_path = None
+            try:
+                with tempfile.NamedTemporaryFile(prefix="kether-ca-", suffix=".pem", delete=False) as ca_file:
+                    ca_path = ca_file.name
+                    ca_request = urllib.request.Request(CA_URL, method="GET")
+                    ca_opener = urllib.request.build_opener(NoRedirect())
+                    with ca_opener.open(ca_request, timeout=15) as response:
+                        ca_status = response.status
+                        ca_raw = response.read()
+                    if ca_status < 200 or ca_status >= 300 or not ca_raw:
+                        raise RuntimeError(f"CA bundle HTTP {ca_status}")
+                    ca_file.write(ca_raw)
+                context = ssl.create_default_context(cafile=ca_path)
+                opener = urllib.request.build_opener(
+                    NoRedirect(), urllib.request.HTTPSHandler(context=context),
+                )
+                seat_request = urllib.request.Request(
+                    SEAT_URL,
+                    headers={"Authorization": f"token {token}"},
+                    method="GET",
+                )
+                with opener.open(seat_request, timeout=15) as response:
+                    seat_status = response.status
+                    seat_raw = response.read()
+                if seat_status < 200 or seat_status >= 300:
+                    raise RuntimeError(f"seat HTTP {seat_status}")
+                try:
+                    seat = json.loads(seat_raw)
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise RuntimeError("seat invalid JSON") from exc
+            finally:
+                if ca_path is not None:
+                    try:
+                        os.unlink(ca_path)
+                    except OSError:
+                        pass
+
+            if not isinstance(seat, dict) or seat.get("schema") != "kether.ci_pipeline_outcome.v1":
+                raise RuntimeError("seat schema != kether.ci_pipeline_outcome.v1")
+            report = seat.get("report")
+            if not isinstance(report, dict):
+                raise RuntimeError("seat report is invalid")
+            fields = report.get("fields")
+            if not isinstance(fields, dict):
+                raise RuntimeError("seat report.fields is invalid")
+            schema_field = fields.get("schema")
+            if not isinstance(schema_field, dict) or not isinstance(schema_field.get("const"), str):
+                raise RuntimeError("seat report.fields.schema.const is invalid")
+            if schema_field["const"] != seat["schema"]:
+                raise RuntimeError("seat report.fields.schema.const is foreign")
+            required = report.get("required")
+            if not isinstance(required, list) or not required or any(
+                not isinstance(field, str) or not field for field in required
+            ):
+                raise RuntimeError("seat report.required is invalid")
+            return seat, fields, required, opener
+
+        def build_payload(fields, required):
+            status_field = fields.get("status")
+            status_enum = status_field.get("enum") if isinstance(status_field, dict) else None
+            if not isinstance(status_enum, list):
+                status_enum = []
+            candidate_status = os.environ.get("CI_PIPELINE_STATUS", "")
+            status = candidate_status if candidate_status and candidate_status in status_enum else "failure"
+            if status not in status_enum:
+                raise RuntimeError("seat status enum does not permit failure")
+            try:
+                pipeline_number = int(os.environ.get("CI_PIPELINE_NUMBER", ""))
+            except (TypeError, ValueError) as exc:
+                raise RuntimeError("CI_PIPELINE_NUMBER is not an integer") from exc
+            payload = {
+                "schema": fields["schema"]["const"],
+                "repo_locator": "forgejo:HOMESERVERSLTD/mgla",
+                "commit_sha": os.environ.get("CI_COMMIT_SHA", ""),
+                "pipeline_number": pipeline_number,
+                "status": status,
+                "event": os.environ.get("CI_PIPELINE_EVENT", ""),
+                "branch": os.environ.get("CI_COMMIT_BRANCH", ""),
+                "forge_url": os.environ.get("CI_PIPELINE_FORGE_URL", ""),
+                "reporter": "woodpecker",
+                "finished_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            }
+            missing = [
+                field for field in required
+                if field not in payload or payload[field] is None or payload[field] == ""
+            ]
+            if missing:
+                raise RuntimeError("payload missing required fields: " + ", ".join(missing))
+            return payload
+
+        def post_outcome(opener, payload):
+            endpoint = os.environ["KETHER_ENDPOINT"].rstrip("/") + OUTCOME_PATH
+            request = urllib.request.Request(
+                endpoint,
+                data=json.dumps(payload, separators=(",", ":")).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                },
+                method="POST",
+            )
+            try:
+                with opener.open(request, timeout=15) as response:
+                    status = response.status
+                    raw = response.read()
+            except urllib.error.HTTPError as exc:
+                status = exc.code
+                raw = exc.read()
+            print(f"ci-outcome-mgla: http_status={status}")
+            print("response_body=")
+            sys.stdout.write(raw.decode("utf-8", errors="replace"))
+            print()
+            if status < 200 or status >= 300:
+                refusal(f"POST {endpoint} returned HTTP {status}")
+
+        def main():
+            try:
+                _seat, fields, required, opener = load_seat()
+                payload = build_payload(fields, required)
+                post_outcome(opener, payload)
+            except (urllib.error.URLError, http.client.RemoteDisconnected, TimeoutError, OSError) as exc:
+                refusal(f"transport failure: {exc}")
+            except Exception as exc:
+                refusal(str(exc))
+
+        main()
+        PY
