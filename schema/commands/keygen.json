@@ -1,0 +1,39 @@
+{
+  "schema": "mgla.command.v1",
+  "path": "commands/keygen",
+  "command": "keygen",
+  "custody": "keyman",
+  "cli_tokens": [
+    "keygen"
+  ],
+  "cli_tokens_scope": "Fixed argv tokens after the executable; operands and flags are declared separately.",
+  "mutation_allowed": true,
+  "target": {
+    "required": [
+      "service"
+    ],
+    "optional": [],
+    "fields": {
+      "service": {
+        "type": "string",
+        "required": true
+      }
+    }
+  },
+  "flags": {
+    "required": [],
+    "optional": [],
+    "fields": {}
+  },
+  "returns": {
+    "receipt_schema": "mgla.receipt.v1"
+  },
+  "six_lines": {
+    "declared": "Caller declares keygen using mgla.command.v1 and commands/keygen.",
+    "admitted": "The future command door resolves this seat, kernel and required inputs; keyman custody boundary applies.",
+    "struck": "Generate a new Ed25519 key through Keyman custody.",
+    "done": "The operation completes or reports a named failure; private seeds are not returned.",
+    "received": "The caller receives the outcome in mgla.receipt.v1; this schema-only step does not emit it.",
+    "home": "The caller holds the secret-free result and any named blocker."
+  }
+}

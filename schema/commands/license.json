@@ -1,0 +1,44 @@
+{
+  "schema": "mgla.command.v1",
+  "path": "commands/license",
+  "command": "license",
+  "custody": "offline",
+  "cli_tokens": [
+    "license"
+  ],
+  "cli_tokens_scope": "Fixed argv tokens after the executable; operands and flags are declared separately.",
+  "mutation_allowed": false,
+  "target": {
+    "required": [],
+    "optional": [],
+    "fields": {}
+  },
+  "flags": {
+    "required": [
+      "identity_line",
+      "keyline"
+    ],
+    "optional": [],
+    "fields": {
+      "identity_line": {
+        "type": "string",
+        "required": true
+      },
+      "keyline": {
+        "type": "string",
+        "required": true
+      }
+    }
+  },
+  "returns": {
+    "receipt_schema": "mgla.receipt.v1"
+  },
+  "six_lines": {
+    "declared": "Caller declares license using mgla.command.v1 and commands/license.",
+    "admitted": "The future command door resolves this seat, kernel and required inputs; offline custody boundary applies.",
+    "struck": "Verify the identity and derive the drive-bound license offline.",
+    "done": "The operation completes or reports a named failure; private seeds are not returned.",
+    "received": "The caller receives the outcome in mgla.receipt.v1; this schema-only step does not emit it.",
+    "home": "The caller holds the secret-free result and any named blocker."
+  }
+}

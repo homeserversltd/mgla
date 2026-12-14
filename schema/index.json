@@ -1,0 +1,55 @@
+{
+  "description": "MGLA schema seats for the standalone command and receipt.",
+  "authority": {
+    "owner": "mgla",
+    "path": "schema/index.json"
+  },
+  "schemas": [
+    {
+      "id": "mgla.command.v1",
+      "path": "mgla.command.v1.json",
+      "kind": "envelope"
+    },
+    {
+      "id": "mgla.receipt.v1",
+      "path": "mgla.receipt.v1.json",
+      "kind": "receipt"
+    },
+    {
+      "id": "commands/keygen",
+      "path": "commands/keygen.json",
+      "kind": "command",
+      "command": "keygen"
+    },
+    {
+      "id": "commands/keyline",
+      "path": "commands/keyline.json",
+      "kind": "command",
+      "command": "keyline"
+    },
+    {
+      "id": "commands/sign",
+      "path": "commands/sign.json",
+      "kind": "command",
+      "command": "sign"
+    },
+    {
+      "id": "commands/verify",
+      "path": "commands/verify.json",
+      "kind": "command",
+      "command": "verify"
+    },
+    {
+      "id": "commands/license",
+      "path": "commands/license.json",
+      "kind": "command",
+      "command": "license"
+    },
+    {
+      "id": "commands/succeed",
+      "path": "commands/succeed.json",
+      "kind": "command",
+      "command": "succeed"
+    }
+  ]
+}

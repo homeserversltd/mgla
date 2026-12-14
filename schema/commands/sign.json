@@ -1,0 +1,51 @@
+{
+  "schema": "mgla.command.v1",
+  "path": "commands/sign",
+  "command": "sign",
+  "custody": "keyman",
+  "cli_tokens": [
+    "sign"
+  ],
+  "cli_tokens_scope": "Fixed argv tokens after the executable; operands and flags are declared separately.",
+  "mutation_allowed": false,
+  "target": {
+    "required": [
+      "service"
+    ],
+    "optional": [],
+    "fields": {
+      "service": {
+        "type": "string",
+        "required": true
+      }
+    }
+  },
+  "flags": {
+    "required": [
+      "bodies"
+    ],
+    "optional": [],
+    "fields": {
+      "bodies": {
+        "type": "array",
+        "required": true,
+        "items": {
+          "type": "string"
+        },
+        "minItems": 1,
+        "maxItems": 64
+      }
+    }
+  },
+  "returns": {
+    "receipt_schema": "mgla.receipt.v1"
+  },
+  "six_lines": {
+    "declared": "Caller declares sign using mgla.command.v1 and commands/sign.",
+    "admitted": "The future command door resolves this seat, kernel and required inputs; keyman custody boundary applies.",
+    "struck": "Sign one to 64 MGLA1 bodies using the service key via Keyman custody.",
+    "done": "The operation completes or reports a named failure; private seeds are not returned.",
+    "received": "The caller receives the outcome in mgla.receipt.v1; this schema-only step does not emit it.",
+    "home": "The caller holds the secret-free result and any named blocker."
+  }
+}
