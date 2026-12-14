@@ -2,7 +2,8 @@ use serde_json::Value;
 use std::{collections::BTreeSet, env, fs, path::Path, process::Command};
 
 fn main() {
-    println!("cargo:rerun-if-env-changed=MGLA_SOURCE_SHA");
+    println!("cargo:rerun-if-env-changed=MGLA_BUILD_SHA");
+    println!("cargo:rerun-if-env-changed=CI_COMMIT_SHA");
     // Git's branch pointer changes even when the source files do not.
     for name in ["HEAD", "packed-refs"] {
         if let Ok(output) = Command::new("git").args(["rev-parse", "--git-path", name]).output() {
@@ -72,9 +73,12 @@ fn main() {
     let expected: BTreeSet<_> = ["keygen", "keyline", "sign", "verify", "license", "succeed"].into_iter().map(str::to_owned).collect();
     assert_eq!(commands, expected);
     assert!(ids.contains("mgla.command.v1") && ids.contains("mgla.receipt.v1"));
-    let sha = env::var("MGLA_SOURCE_SHA").ok().filter(|s| !s.trim().is_empty()).or_else(|| {
+    let sha = env::var("MGLA_BUILD_SHA").ok().filter(|s| !s.trim().is_empty()).or_else(|| {
+        env::var("CI_COMMIT_SHA").ok().filter(|s| !s.trim().is_empty())
+    }).or_else(|| {
         Command::new("git").args(["rev-parse", "HEAD"]).output().ok().filter(|o| o.status.success()).and_then(|o| String::from_utf8(o.stdout).ok()).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
     }).unwrap_or_else(|| "unknown".to_owned());
+    println!("cargo:rustc-env=MGLA_LIVENESS_MARKER=mgla.liveness.v1{sha}");
     let out = Path::new(&env::var("OUT_DIR").expect("OUT_DIR")).join("embedded_schemas.rs");
     fs::write(out, format!("pub const SCHEMA_INDEX_JSON: &str = {index:?};\npub const EMBEDDED_SCHEMAS: &[(&str, &str)] = &[\n{cooked}];\npub const BUILD_SOURCE_SHA: &str = {sha:?};\n")).expect("write cooked schema");
 }

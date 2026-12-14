@@ -6,7 +6,7 @@ mod schema;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match args.as_slice() {
-        [verb] if verb == "version" => { println!("{}", serde_json::json!({"binary":"mgla","source_sha":schema::registry().source_sha()})); 0 }
+        [verb] if verb == "version" => { std::hint::black_box(env!("MGLA_LIVENESS_MARKER")); println!("{}", serde_json::json!({"binary":"mgla","source_sha":schema::registry().source_sha()})); 0 }
         [verb] if verb == "schema" => { print!("{}", schema::registry().index_json()); println!(); 0 }
         [verb, key] if verb == "schema" => {
             match schema::registry().get(key).or_else(|| schema::registry().command(key)) {
