@@ -1,0 +1,101 @@
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use sha2::{Digest, Sha256};
+use std::{fs, io::{self, Read}, process::Command};
+
+fn hex(bytes: &[u8]) -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() }
+fn key_id(public: &VerifyingKey) -> String { hex(&Sha256::digest(public.as_bytes()))[..16].to_owned() }
+fn strip(mut line: &[u8]) -> &[u8] {
+    while line.first().is_some_and(u8::is_ascii_whitespace) { line = &line[1..]; }
+    while line.last().is_some_and(u8::is_ascii_whitespace) { line = &line[..line.len()-1]; }
+    while line.last() == Some(&0) { line = &line[..line.len()-1]; }
+    while line.last().is_some_and(u8::is_ascii_whitespace) { line = &line[..line.len()-1]; }
+    line
+}
+pub fn parse_key(line: &[u8]) -> Result<VerifyingKey, &'static str> {
+    let line = std::str::from_utf8(strip(line)).map_err(|_| "invalid-keyline")?;
+    let mut parts = line.split('|');
+    if parts.next() != Some("MGLA-KEY1") { return Err("invalid-keyline"); }
+    let id = parts.next().and_then(|x| x.strip_prefix("key=")).ok_or("invalid-keyline")?;
+    let pubpart = parts.next().and_then(|x| x.strip_prefix("pub=")).ok_or("invalid-keyline")?;
+    if parts.next().is_some() { return Err("invalid-keyline"); }
+    let raw = URL_SAFE_NO_PAD.decode(pubpart).map_err(|_| "invalid-public-key")?;
+    let raw: [u8;32] = raw.try_into().map_err(|_| "invalid-public-key")?;
+    let public = VerifyingKey::from_bytes(&raw).map_err(|_| "invalid-public-key")?;
+    if key_id(&public) != id { return Err("key-id-mismatch"); }
+    Ok(public)
+}
+pub fn verify_line(line: &[u8], public: &VerifyingKey) -> (&'static str, &'static str) {
+    let line = strip(line);
+    if !line.starts_with(b"MGLA1|") {
+        return if line.starts_with(b"MGLA") { ("UNKNOWN", "format version beyond this verifier") } else { ("INVALID", "not an MGLA line") };
+    }
+    if !line.iter().all(|b| (0x20..=0x7e).contains(b)) { return ("INVALID", "non-printable character"); }
+    let Some(pos) = line.windows(5).rposition(|x| x == b"|sig=") else { return ("INVALID", "missing signature field"); };
+    let body = &line[..pos];
+    let signature = &line[pos+5..];
+    let fields: Vec<&[u8]> = body.split(|b| *b == b'|').collect();
+    if fields.len() != 8 || fields[0] != b"MGLA1" { return ("INVALID", "field set or order is not MGLA1"); }
+    for (field, name) in fields[1..].iter().zip([b"product=".as_slice(), b"band=", b"licensee=", b"grant=", b"issued=", b"expiry=", b"key="]) {
+        if !field.starts_with(name) { return ("INVALID", "field set or order is not MGLA1"); }
+    }
+    if fields[7][4..] != *key_id(public).as_bytes() { return ("INVALID", "key id does not match the supplied public key"); }
+    let Ok(sig) = URL_SAFE_NO_PAD.decode(signature) else { return ("INVALID", "malformed signature"); };
+    let Ok(sig) = Signature::from_slice(&sig) else { return ("INVALID", "malformed signature"); };
+    if public.verify(body, &sig).is_err() { return ("INVALID", "signature does not verify"); }
+    ("VALID", "verified")
+}
+pub fn verify_records(keyline: &[u8], lines: &[&[u8]]) -> Result<Vec<(&'static str, &'static str)>, &'static str> {
+    if lines.is_empty() { return Err("missing-lines"); }
+    let key = parse_key(keyline)?;
+    Ok(lines.iter().map(|line| verify_line(line, &key)).collect())
+}
+pub fn license(identity: &[u8], keyline: &[u8]) -> Result<String, &'static str> {
+    let key = parse_key(keyline)?;
+    if verify_line(identity, &key).0 != "VALID" { return Err("identity-not-valid"); }
+    let out = Command::new("/usr/bin/findmnt").env_clear().args(["-n", "-o", "UUID", "--mountpoint", "/"]).output().map_err(|_| "root-uuid-unavailable")?;
+    if !out.status.success() { return Err("root-uuid-unavailable"); }
+    let uuid = std::str::from_utf8(&out.stdout).map_err(|_| "root-uuid-invalid")?.trim();
+    if uuid.is_empty() || uuid.split_whitespace().count() != 1 || uuid.chars().any(char::is_control) { return Err("root-uuid-unavailable-or-ambiguous"); }
+    let serial = fs::read_to_string("/sys/class/dmi/id/board_serial").unwrap_or_default();
+    let serial = serial.trim();
+    let lower = serial.to_ascii_lowercase();
+    let placeholder = ["default", "to be filled", "not specified", "none", "n/a", "system serial"].iter().any(|p| lower.starts_with(p));
+    let repeated = serial.chars().next().is_some_and(|first| serial.chars().all(|c| c == first));
+    let serial = if placeholder || repeated { "" } else { serial };
+    let mut digest = Sha256::new();
+    digest.update(b"drive="); digest.update(uuid.as_bytes()); digest.update(b"\nboard="); digest.update(serial.as_bytes()); digest.update(b"\nline="); digest.update(identity);
+    Ok(format!("license={}", hex(&digest.finalize())))
+}
+fn read_input() -> Result<Vec<u8>, &'static str> {
+    let mut input = Vec::new();
+    io::stdin().take(1024*1024 + 1).read_to_end(&mut input).map_err(|_| "stdin-read-failed")?;
+    if input.len() > 1024*1024 { return Err("stdin-too-large"); }
+    Ok(input)
+}
+pub fn run_verify() -> i32 {
+    let result = (|| {
+        let input = read_input()?;
+        let mut records: Vec<&[u8]> = input.split(|b| *b == b'\n').collect();
+        if input.last() == Some(&b'\n') { records.pop(); }
+        if records.len() < 2 { return Err("missing-keyline-or-lines"); }
+        let results = verify_records(records[0], &records[1..])?;
+        let mut ok = true;
+        for (verdict, reason) in results {
+            if verdict == "INVALID" { println!("INVALID {reason}"); } else { println!("{verdict}"); }
+            ok &= verdict == "VALID";
+        }
+        Ok(ok)
+    })();
+    match result { Ok(true) => 0, Ok(false) => 1, Err(e) => { eprintln!("{e}"); 1 } }
+}
+pub fn run_license() -> i32 {
+    let result = (|| {
+        let input = read_input()?;
+        let mut records: Vec<&[u8]> = input.split(|b| *b == b'\n').collect();
+        if input.last() == Some(&b'\n') { records.pop(); }
+        if records.len() != 2 { return Err("expected-two-records"); }
+        license(records[0], records[1])
+    })();
+    match result { Ok(value) => { println!("{value}"); eprintln!("mgla license: derived locally"); 0 }, Err(e) => { eprintln!("mgla license: {e}"); 1 } }
+}

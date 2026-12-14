@@ -1,0 +1,3 @@
+.PHONY: build
+build:
+	cd rust && cargo build --release --locked
