@@ -90,9 +90,9 @@ steps:
         while :; do
           remaining=$(( deadline - $(date +%s) ))
           if error=$(timeout "$${remaining}" sh -c '
-            git clone --no-checkout --depth 1 https://git.home.arpa/HOMESERVERSLTD/wukong-staff.git wukong-staff &&
-            git -C wukong-staff fetch --depth 1 origin "$${WUKONG_STAFF_SHA}" &&
-            git -C wukong-staff checkout --detach "$${WUKONG_STAFF_SHA}"
+            git clone --no-checkout --depth 1 https://git.home.arpa/HOMESERVERSLTD/wukong-staff.git .ci-wukong-staff &&
+            git -C .ci-wukong-staff fetch --depth 1 origin "$${WUKONG_STAFF_SHA}" &&
+            git -C .ci-wukong-staff checkout --detach "$${WUKONG_STAFF_SHA}"
           ' 2>&1 >/dev/null); then
             break
           else
@@ -103,7 +103,7 @@ steps:
             printf '%s\n' "$${error}" >&2
             exit "$${status}"
           fi
-          rm -rf wukong-staff
+          rm -rf .ci-wukong-staff
           wait=$${delay}
           if [ "$${wait}" -gt "$${remaining}" ]; then wait=$${remaining}; fi
           sleep "$${wait}"
@@ -114,8 +114,73 @@ steps:
             exit "$${status}"
           fi
         done
-        test "$(git -C wukong-staff rev-parse HEAD)" = "$${WUKONG_STAFF_SHA}"
-        WUKONG_MEMBER_ROOT="$${PWD}" exec sh wukong-staff/ci/mgla/pipeline.sh
+        test "$(git -C .ci-wukong-staff rev-parse HEAD)" = "$${WUKONG_STAFF_SHA}"
+        WUKONG_MEMBER_ROOT="$${PWD}" exec sh .ci-wukong-staff/ci/mgla/pipeline.sh
+  - name: make-modern-mgla
+    image: python:3.12-alpine
+    backend_options:
+      docker:
+        user: "0"
+    when:
+      - status: [success, failure]
+        event: push
+        branch: main
+    environment:
+      KETHER_URL:
+        from_secret: KETHER_URL
+    commands:
+      - |
+        set -eu
+        KETHER_ENDPOINT="$${KETHER_URL:-}"
+        KETHER_ENDPOINT="$${KETHER_ENDPOINT%/}"
+        if [ -z "$${KETHER_ENDPOINT}" ]; then
+          KETHER_ENDPOINT="http://192.168.123.1:7100"
+        fi
+        export KETHER_ENDPOINT
+        python3 - <<'PY'
+        import http.client
+        import json
+        import os
+        import sys
+        import time
+        import urllib.error
+        import urllib.request
+
+        endpoint = os.environ["KETHER_ENDPOINT"].rstrip("/") + "/v1/make-modern/admit"
+        payload = {
+            "unit": "mgla",
+            "source": {
+                "repo": "mgla",
+                "repo_locator": "forgejo:HOMESERVERSLTD/mgla",
+                "build": os.environ.get("CI_PIPELINE_NUMBER", ""),
+                "url": os.environ.get("CI_PIPELINE_URL", ""),
+                "branch": os.environ.get("CI_COMMIT_BRANCH", ""),
+                "commit": os.environ.get("CI_COMMIT_SHA", ""),
+            },
+        }
+        data = json.dumps(payload).encode("utf-8")
+        for attempt, delay in enumerate((2, 5, 10, 20, 30), 1):
+            request = urllib.request.Request(
+                endpoint, data=data, headers={"Content-Type": "application/json"}, method="POST"
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=1800) as response:
+                    status, raw = response.status, response.read()
+            except urllib.error.HTTPError as exc:
+                status, raw = exc.code, exc.read()
+            except (urllib.error.URLError, http.client.RemoteDisconnected, TimeoutError, OSError) as exc:
+                status, raw = 0, b""
+                print(f"mgla make-modern: transport error: {exc}", file=sys.stderr)
+            print(f"mgla make-modern: attempt {attempt}/5 http_status={status}")
+            if raw:
+                print(raw[:4096].decode("utf-8", errors="replace"))
+            if 200 <= status < 300:
+                print("mgla make-modern: admitted by Kether; Kether owns closure")
+                break
+            if status not in (0, 502, 503, 504) or attempt == 5:
+                raise SystemExit(f"mgla make-modern: admission failed with HTTP {status}")
+            time.sleep(delay)
+        PY
   - name: ci-outcome-mgla
     image: python:3.12-alpine
     backend_options:
