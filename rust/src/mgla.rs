@@ -1,5 +1,7 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use zeroize::Zeroizing;
+use crate::keyman_door;
 use sha2::{Digest, Sha256};
 use std::{fs, io::{self, Read}, process::Command};
 
@@ -99,3 +101,64 @@ pub fn run_license() -> i32 {
     })();
     match result { Ok(value) => { println!("{value}"); eprintln!("mgla license: derived locally"); 0 }, Err(e) => { eprintln!("mgla license: {e}"); 1 } }
 }
+
+fn public_line(key: &SigningKey) -> (String, String) {
+    let public = key.verifying_key();
+    let id = key_id(&public);
+    let line = format!("MGLA-KEY1|key={id}|pub={}", URL_SAFE_NO_PAD.encode(public.as_bytes()));
+    (id, line)
+}
+pub fn keyline_for(service: &str) -> Result<(String, Zeroizing<String>), &'static str> {
+    let (key, secret) = keyman_door::borrow_seed(service)?;
+    Ok((public_line(&key).1, secret))
+}
+pub fn sign_bodies(service: &str, bodies: &[&[u8]]) -> Result<(Vec<String>, Zeroizing<String>), &'static str> {
+    if bodies.is_empty() || bodies.len() > 64 { return Err("invalid-body-count"); }
+    let (key, secret) = keyman_door::borrow_seed(service)?;
+    let id = public_line(&key).0;
+    for body in bodies {
+        if body.len() > 16*1024 || !body.iter().all(|b| (0x20..=0x7e).contains(b)) { return Err("invalid-body"); }
+        let fields: Vec<_> = body.split(|b| *b == b'|').collect();
+        if fields.len() != 8 || fields[0] != b"MGLA1" { return Err("invalid-body"); }
+        for (field, name) in fields[1..].iter().zip([b"product=".as_slice(), b"band=", b"licensee=", b"grant=", b"issued=", b"expiry=", b"key="]) {
+            if !field.starts_with(name) { return Err("invalid-body"); }
+        }
+        if fields[7][4..] != *id.as_bytes() { return Err("key-id-mismatch"); }
+    }
+    let lines = bodies.iter().map(|body| format!("{}|sig={}", std::str::from_utf8(body).unwrap(), URL_SAFE_NO_PAD.encode(key.sign(body).to_bytes()))).collect();
+    Ok((lines, secret))
+}
+pub fn keygen_for(service: &str) -> Result<(String, String, Zeroizing<String>), &'static str> {
+    keyman_door::validate_service(service)?;
+    if unsafe { libc::isatty(libc::STDIN_FILENO) } != 1 || ["CI", "GITHUB_ACTIONS", "GITLAB_CI", "WOODPECKER", "BUILDKITE", "JENKINS_URL"].iter().any(|k| std::env::var_os(k).is_some()) { return Err("keygen-requires-tty-outside-ci"); }
+    let mut seed = Zeroizing::new([0u8; 32]);
+    getrandom::getrandom(&mut *seed).map_err(|_| "random-failed")?;
+    let mut secret = Zeroizing::new(String::with_capacity(64));
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    for &byte in seed.iter() {
+        secret.push(DIGITS[(byte >> 4) as usize] as char);
+        secret.push(DIGITS[(byte & 15) as usize] as char);
+    }
+    let key = SigningKey::from_bytes(&seed);
+    keyman_door::store_seed(service, &secret)?;
+    let (id, line) = public_line(&key);
+    Ok((id, line, secret))
+}
+pub fn succeed_for(old: &str, new: &str) -> Result<(String, Vec<Zeroizing<String>>), &'static str> {
+    if old == new { return Err("identical-services"); }
+    let (old_key, old_secret) = keyman_door::borrow_seed(old)?;
+    let (new_key, new_secret) = keyman_door::borrow_seed(new)?;
+    if old_key.verifying_key() == new_key.verifying_key() { return Err("identical-keys"); }
+    let (old_id, _) = public_line(&old_key);
+    let (new_id, _) = public_line(&new_key);
+    let body = format!("MGLA-SUCC1|old={old_id}|new={new_id}|pub={}", URL_SAFE_NO_PAD.encode(new_key.verifying_key().as_bytes()));
+    let line = format!("{body}|ssig={}", URL_SAFE_NO_PAD.encode(old_key.sign(body.as_bytes()).to_bytes()));
+    Ok((line, vec![old_secret, new_secret]))
+}
+pub fn run_keygen(service: &str) -> i32 { match keygen_for(service) { Ok((_, line, _)) => { println!("{line}"); eprintln!("mgla keygen: key created"); 0 }, Err(e) => { eprintln!("mgla keygen: {e}"); 1 } } }
+pub fn run_keyline(service: &str) -> i32 { match keyline_for(service) { Ok((line, _)) => { println!("{line}"); 0 }, Err(e) => { eprintln!("mgla keyline: {e}"); 1 } } }
+pub fn run_sign(service: &str) -> i32 {
+    let result = (|| { let mut input = Vec::new(); io::stdin().take(64 * (16 * 1024 + 1) + 1).read_to_end(&mut input).map_err(|_| "stdin-read-failed")?; if input.len() > 64 * (16 * 1024 + 1) { return Err("stdin-too-large"); } let mut records: Vec<&[u8]> = input.split(|b| *b == b'\n').collect(); if input.last() == Some(&b'\n') { records.pop(); } sign_bodies(service, &records) })();
+    match result { Ok((lines, _)) => { for line in lines { println!("{line}"); } eprintln!("mgla sign: signed"); 0 }, Err(e) => { eprintln!("mgla sign: {e}"); 1 } }
+}
+pub fn run_succeed(old: &str, new: &str) -> i32 { match succeed_for(old, new) { Ok((line, _)) => { println!("{line}"); eprintln!("mgla succeed: signed"); 0 }, Err(e) => { eprintln!("mgla succeed: {e}"); 1 } } }

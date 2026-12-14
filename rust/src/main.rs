@@ -1,4 +1,5 @@
 mod alkahest;
+mod keyman_door;
 mod mgla;
 mod schema;
 
@@ -16,8 +17,11 @@ fn main() {
         [verb] if verb == "alkahest" => alkahest::run(),
         [verb] if verb == "verify" => mgla::run_verify(),
         [verb] if verb == "license" => mgla::run_license(),
-        [verb, ..] if ["keygen", "keyline", "sign", "succeed"].contains(&verb.as_str()) => { eprintln!("mgla-keyman-door-pending-step2b"); 1 }
-        _ => { eprintln!("usage: mgla schema [id|command] | version | verify | license | alkahest"); 2 }
+        [verb, service] if verb == "keygen" => mgla::run_keygen(service),
+        [verb, service] if verb == "keyline" => mgla::run_keyline(service),
+        [verb, service] if verb == "sign" => mgla::run_sign(service),
+        [verb, old, new] if verb == "succeed" => mgla::run_succeed(old, new),
+        _ => { eprintln!("usage: mgla schema [id|command] | version | alkahest | keygen | keyline | sign | verify | license | succeed"); 2 }
     };
     std::process::exit(code);
 }
