@@ -30,10 +30,10 @@
   },
   "six_lines": {
     "declared": "Caller declares keygen using mgla.command.v1 and commands/keygen.",
-    "admitted": "The future command door resolves this seat, kernel and required inputs; keyman custody boundary applies.",
+    "admitted": "The mgla alkahest command door resolves this seat, kernel and required inputs; keyman custody boundary applies.",
     "struck": "Generate a new Ed25519 key through Keyman custody.",
     "done": "The operation completes or reports a named failure; private seeds are not returned.",
-    "received": "The caller receives the outcome in mgla.receipt.v1; this schema-only step does not emit it.",
+    "received": "The mgla alkahest command door emits the outcome in mgla.receipt.v1.",
     "home": "The caller holds the secret-free result and any named blocker."
   }
 }

@@ -2,7 +2,7 @@
 
 MGLA v1 is an open license attestation format: a developer signs a compact line that anyone with the published public key can verify offline. The line proves a grant was signed; it does not prevent copying or replace the caller's interpretation of its terms.
 
-This repository is the schema and specification first step toward a standalone Rust `mgla` CLI. The planned CLI will cook its Alkahest schema into the binary and expose it through `mgla schema` and `mgla alkahest`. These schema seats describe intended behavior; this step does not yet provide the CLI.
+This repository provides the standalone Rust `mgla` CLI, which cooks its Alkahest schema into the binary and exposes it through `mgla schema` and `mgla alkahest` alongside its native verbs.
 
 Keyman is the custody boundary for private keys. Key generation, key publication, signing and succession use its custody door; `verify` and drive-bound `license` operate offline without Keyman, vault access, or root privileges. Wukong uses signed attestations for collective stamps and appliance-specific Fire Seals that identify known-good releases.
 

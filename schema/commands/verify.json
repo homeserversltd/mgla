@@ -38,10 +38,10 @@
   },
   "six_lines": {
     "declared": "Caller declares verify using mgla.command.v1 and commands/verify.",
-    "admitted": "The future command door resolves this seat, kernel and required inputs; offline custody boundary applies.",
+    "admitted": "The mgla alkahest command door resolves this seat, kernel and required inputs; offline custody boundary applies.",
     "struck": "Verify supplied MGLA lines offline against the key line.",
     "done": "The operation completes or reports a named failure; private seeds are not returned.",
-    "received": "The caller receives the outcome in mgla.receipt.v1; this schema-only step does not emit it.",
+    "received": "The mgla alkahest command door emits the outcome in mgla.receipt.v1.",
     "home": "The caller holds the secret-free result and any named blocker."
   }
 }
