@@ -74,6 +74,9 @@ fn run(args: &[String]) -> i32 {
     }
     if help_token(&args[0]) {
         if args.len() == 1 { root_help(); return 0; }
+        if args.len() != 2 {
+            return refusal(&args[2], "unexpected help argument", choices(), vec!["mgla --help".into()]);
+        }
         let name = &args[1];
         if let Some((_, seat)) = commands().into_iter().find(|(verb, _)| *verb == name) {
             command_help(name, &seat); return 0;
@@ -83,7 +86,7 @@ fn run(args: &[String]) -> i32 {
     }
     let verb = &args[0];
     let seat = commands().into_iter().find(|(name, _)| *name == verb).map(|(_, seat)| seat);
-    if (seat.is_some() || META.contains(&verb.as_str())) && args[1..].iter().any(|arg| help_token(arg)) {
+    if (seat.is_some() || META.contains(&verb.as_str())) && args.len() == 2 && help_token(&args[1]) {
         if let Some(seat) = &seat { command_help(verb, seat); } else { meta_help(verb); }
         return 0;
     }
