@@ -66,6 +66,15 @@ fn emit(ok: bool, command: &str, mut intent: Value, mut envelope: Value, signal:
     if ok { 0 } else { 1 }
 }
 fn invalid() -> i32 { emit(false, "", Value::Null, Value::Null, Some("invalid-envelope"), Value::Null, &[]) }
+
+fn batch_flag(flags: Option<&Value>) -> Result<Option<&str>, &'static str> {
+    match flags.and_then(|value| value.get("batch")) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(batch)) => Ok(Some(batch)),
+        Some(_) => Err("invalid-batch-id"),
+    }
+}
+
 pub fn run() -> i32 {
     let mut input = Vec::new();
     const MAX_ENVELOPE: usize = 8 * 1024 * 1024;
@@ -87,15 +96,16 @@ pub fn run() -> i32 {
         }
         "keyline" => {
             let service = obj.get("target").and_then(|v| v.get("service")).and_then(Value::as_str).ok_or("missing-service")?;
-            let (line, secret) = mgla::keyline_for(service)?;
+            let (line, secret) = mgla::keyline_for_batch(service, batch_flag(flags)?)?;
             secrets.push(secret);
             Ok(json!({"keyline":line}))
         }
         "sign" => {
             let service = obj.get("target").and_then(|v| v.get("service")).and_then(Value::as_str).ok_or("missing-service")?;
+            let batch = batch_flag(flags)?;
             let bodies = flags.and_then(|v| v.get("bodies")).and_then(Value::as_array).ok_or("missing-bodies")?;
             let bodies: Vec<&[u8]> = bodies.iter().map(|v| v.as_str().map(str::as_bytes).ok_or("invalid-body")).collect::<Result<_,_>>()?;
-            let (lines, secret) = mgla::sign_bodies(service, &bodies)?;
+            let (lines, secret) = mgla::sign_bodies_for_batch(service, &bodies, batch)?;
             secrets.push(secret);
             if lines.iter().any(|line| has_secret(line, &secrets)) { return Err("secret-collision"); }
             Ok(json!({"lines":lines}))

@@ -2,7 +2,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use zeroize::Zeroizing;
 use crate::keyman_door;
-use sha2::{Digest, Sha256};
+use sha2::{digest::Output, Digest, Sha256};
 use std::{fs, io::{self, Read}, process::Command};
 
 fn hex(bytes: &[u8]) -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() }
@@ -108,13 +108,62 @@ fn public_line(key: &SigningKey) -> (String, String) {
     let line = format!("MGLA-KEY1|key={id}|pub={}", URL_SAFE_NO_PAD.encode(public.as_bytes()));
     (id, line)
 }
-pub fn keyline_for(service: &str) -> Result<(String, Zeroizing<String>), &'static str> {
-    let (key, secret) = keyman_door::borrow_seed(service)?;
+fn validate_batch_id(batch_id: &str) -> Result<(), &'static str> {
+    if !(1..=64).contains(&batch_id.len())
+        || !batch_id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    {
+        return Err("invalid-batch-id");
+    }
+    Ok(())
+}
+
+fn derive_batch_key(master: &SigningKey, batch_id: &str) -> Result<SigningKey, &'static str> {
+    validate_batch_id(batch_id)?;
+    // RFC 2104: the fixed 32-byte Ed25519 seed is shorter than the SHA-256 block.
+    const BLOCK_SIZE: usize = 64;
+    let mut key_block = Zeroizing::new([0u8; BLOCK_SIZE]);
+    let seed = master.as_bytes();
+    key_block[..seed.len()].copy_from_slice(seed);
+    let mut ipad = Zeroizing::new([0x36u8; BLOCK_SIZE]);
+    let mut opad = Zeroizing::new([0x5cu8; BLOCK_SIZE]);
+    for (i, &byte) in key_block.iter().enumerate() {
+        ipad[i] ^= byte;
+        opad[i] ^= byte;
+    }
+
+    let mut inner = Zeroizing::new([0u8; 32]);
+    let mut hash = Sha256::new();
+    hash.update(&ipad[..]);
+    hash.update(batch_id.as_bytes());
+    hash.finalize_into(Output::<Sha256>::from_mut_slice(&mut inner[..]));
+
+    let mut derived = Zeroizing::new([0u8; 32]);
+    let mut hash = Sha256::new();
+    hash.update(&opad[..]);
+    hash.update(&inner[..]);
+    hash.finalize_into(Output::<Sha256>::from_mut_slice(&mut derived[..]));
+    Ok(SigningKey::from_bytes(&derived))
+}
+
+fn borrow_signing_key(service: &str, batch: Option<&str>) -> Result<(SigningKey, Zeroizing<String>), &'static str> {
+    if let Some(batch_id) = batch {
+        validate_batch_id(batch_id)?;
+    }
+    let (master, secret) = keyman_door::borrow_seed(service)?;
+    let key = match batch {
+        Some(batch_id) => derive_batch_key(&master, batch_id)?,
+        None => master,
+    };
+    Ok((key, secret))
+}
+
+pub fn keyline_for_batch(service: &str, batch: Option<&str>) -> Result<(String, Zeroizing<String>), &'static str> {
+    let (key, secret) = borrow_signing_key(service, batch)?;
     Ok((public_line(&key).1, secret))
 }
-pub fn sign_bodies(service: &str, bodies: &[&[u8]]) -> Result<(Vec<String>, Zeroizing<String>), &'static str> {
+pub fn sign_bodies_for_batch(service: &str, bodies: &[&[u8]], batch: Option<&str>) -> Result<(Vec<String>, Zeroizing<String>), &'static str> {
     if bodies.is_empty() || bodies.len() > 64 { return Err("invalid-body-count"); }
-    let (key, secret) = keyman_door::borrow_seed(service)?;
+    let (key, secret) = borrow_signing_key(service, batch)?;
     let id = public_line(&key).0;
     for body in bodies {
         if body.len() > 16*1024 || !body.iter().all(|b| (0x20..=0x7e).contains(b)) { return Err("invalid-body"); }
@@ -156,9 +205,9 @@ pub fn succeed_for(old: &str, new: &str) -> Result<(String, Vec<Zeroizing<String
     Ok((line, vec![old_secret, new_secret]))
 }
 pub fn run_keygen(service: &str) -> i32 { match keygen_for(service) { Ok((_, line, _)) => { println!("{line}"); eprintln!("mgla keygen: key created"); 0 }, Err(e) => { eprintln!("mgla keygen: {e}"); 1 } } }
-pub fn run_keyline(service: &str) -> i32 { match keyline_for(service) { Ok((line, _)) => { println!("{line}"); 0 }, Err(e) => { eprintln!("mgla keyline: {e}"); 1 } } }
-pub fn run_sign(service: &str) -> i32 {
-    let result = (|| { let mut input = Vec::new(); io::stdin().take(64 * (16 * 1024 + 1) + 1).read_to_end(&mut input).map_err(|_| "stdin-read-failed")?; if input.len() > 64 * (16 * 1024 + 1) { return Err("stdin-too-large"); } let mut records: Vec<&[u8]> = input.split(|b| *b == b'\n').collect(); if input.last() == Some(&b'\n') { records.pop(); } sign_bodies(service, &records) })();
+pub fn run_keyline(service: &str, batch: Option<&str>) -> i32 { match keyline_for_batch(service, batch) { Ok((line, _)) => { println!("{line}"); 0 }, Err(e) => { eprintln!("mgla keyline: {e}"); 1 } } }
+pub fn run_sign(service: &str, batch: Option<&str>) -> i32 {
+    let result = (|| { let mut input = Vec::new(); io::stdin().take(64 * (16 * 1024 + 1) + 1).read_to_end(&mut input).map_err(|_| "stdin-read-failed")?; if input.len() > 64 * (16 * 1024 + 1) { return Err("stdin-too-large"); } let mut records: Vec<&[u8]> = input.split(|b| *b == b'\n').collect(); if input.last() == Some(&b'\n') { records.pop(); } sign_bodies_for_batch(service, &records, batch) })();
     match result { Ok((lines, _)) => { for line in lines { println!("{line}"); } eprintln!("mgla sign: signed"); 0 }, Err(e) => { eprintln!("mgla sign: {e}"); 1 } }
 }
 pub fn run_succeed(old: &str, new: &str) -> i32 { match succeed_for(old, new) { Ok((line, _)) => { println!("{line}"); eprintln!("mgla succeed: signed"); 0 }, Err(e) => { eprintln!("mgla succeed: {e}"); 1 } } }

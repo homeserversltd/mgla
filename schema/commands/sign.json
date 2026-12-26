@@ -24,7 +24,9 @@
     "required": [
       "bodies"
     ],
-    "optional": [],
+    "optional": [
+      "batch"
+    ],
     "fields": {
       "bodies": {
         "type": "array",
@@ -34,6 +36,14 @@
         },
         "minItems": 1,
         "maxItems": 64
+      },
+      "batch": {
+        "type": "string",
+        "required": false,
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^[A-Za-z0-9._-]+$",
+        "description": "Public batch selector for a deterministic Ed25519 key derived from the service seed. Bodies must carry that key's ID. Omit or use null for the unbatched key."
       }
     }
   },

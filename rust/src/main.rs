@@ -43,6 +43,11 @@ fn command_help(name: &str, seat: &Value) {
     println!("Inspect the command schema for its complete input contract.");
     println!("\nRequired target operands: {}", if target.is_empty() { "none".to_owned() } else { target.join(", ") });
     println!("Required input fields: {}", if flags.is_empty() { "none".to_owned() } else { flags.join(", ") });
+    if let Some(optional) = seat["flags"]["optional"].as_array() {
+        for flag in optional.iter().filter_map(Value::as_str) {
+            println!("Optional native flag: --{flag} <value>");
+        }
+    }
     if !flags.is_empty() {
         println!("Native stdin: newline-delimited records in the field order above; array fields take one record per item.");
     } else {
@@ -109,8 +114,10 @@ fn run(args: &[String]) -> i32 {
         [verb] if verb == "verify" => mgla::run_verify(),
         [verb] if verb == "license" => mgla::run_license(),
         [verb, service] if verb == "keygen" => mgla::run_keygen(service),
-        [verb, service] if verb == "keyline" => mgla::run_keyline(service),
-        [verb, service] if verb == "sign" => mgla::run_sign(service),
+        [verb, service] if verb == "keyline" => mgla::run_keyline(service, None),
+        [verb, service] if verb == "sign" => mgla::run_sign(service, None),
+        [verb, service, flag, batch] if verb == "keyline" && flag == "--batch" => mgla::run_keyline(service, Some(batch)),
+        [verb, service, flag, batch] if verb == "sign" && flag == "--batch" => mgla::run_sign(service, Some(batch)),
         [verb, old, new] if verb == "succeed" => mgla::run_succeed(old, new),
         _ => refusal(verb, "unknown command or invalid arguments", choices(), vec!["mgla --help".into()]),
     }
