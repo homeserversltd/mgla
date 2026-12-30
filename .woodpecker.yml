@@ -5,14 +5,19 @@ when:
 steps:
   - name: build-mgla
     image: git.home.arpa/homeserversltd/rust-house:house
+    environment:
+      CI_CONTROL_URL:
+        from_secret: CI_CONTROL_URL
     commands:
       - |
         set -eu
+        : "$${CI_CONTROL_URL:?CI_CONTROL_URL is required}"
         python3 - <<'PY'
+        import os
         import urllib.request
 
         request = urllib.request.Request(
-            "http://192.168.123.1:7100/v1/trust/ca-bundle", method="GET"
+            os.environ["CI_CONTROL_URL"].rstrip("/") + "/v1/trust/ca-bundle", method="GET"
         )
         with urllib.request.urlopen(request, timeout=30) as response:
             ca_bundle = response.read()
@@ -53,10 +58,20 @@ steps:
         from_secret: FORGEJO_TOKEN
       GITHUB_TOKEN:
         from_secret: github_token
+      CI_CONTROL_URL:
+        from_secret: CI_CONTROL_URL
+      CI_FORGE_ORIGIN:
+        from_secret: CI_FORGE_ORIGIN
+      CI_POOL_REPO_URL:
+        from_secret: CI_POOL_REPO_URL
       WUKONG_STAFF_SHA: a185cb4f13a4117857b45898c84d2e45c33825c6
     commands:
       - |
         set -eu
+        : "$${CI_CONTROL_URL:?CI_CONTROL_URL is required}"
+        : "$${CI_FORGE_ORIGIN:?CI_FORGE_ORIGIN is required}"
+        : "$${CI_POOL_REPO_URL:?CI_POOL_REPO_URL is required}"
+        export CI_POOL_REPO_URL
         apk add --no-cache git
         umask 077
         if [ -z "$${FORGEJO_TOKEN:-}" ]; then
@@ -64,10 +79,11 @@ steps:
           exit 1
         fi
         python3 - <<'PY'
+        import os
         import urllib.request
 
         request = urllib.request.Request(
-            "http://192.168.123.1:7100/v1/trust/ca-bundle", method="GET"
+            os.environ["CI_CONTROL_URL"].rstrip("/") + "/v1/trust/ca-bundle", method="GET"
         )
         with urllib.request.urlopen(request, timeout=30) as response:
             ca_bundle = response.read()
@@ -81,7 +97,7 @@ steps:
         export GIT_SSL_CAINFO=/tmp/house-ca.pem
         export GIT_TERMINAL_PROMPT=0
         export GIT_CONFIG_COUNT=1
-        export GIT_CONFIG_KEY_0=credential.https://git.home.arpa.helper
+        export GIT_CONFIG_KEY_0="credential.$${CI_FORGE_ORIGIN%/}.helper"
         export GIT_CONFIG_VALUE_0='!f() { if [ "$${1}" = get ]; then printf "username=x-token\npassword=%s\n" "$${FORGEJO_TOKEN}"; fi; }; f'
         budget=$${WUKONG_BOOTSTRAP_BUDGET_SECONDS:-300}
         if [ "$${budget}" -gt 300 ]; then budget=300; fi
@@ -90,9 +106,9 @@ steps:
         while :; do
           remaining=$(( deadline - $(date +%s) ))
           if error=$(timeout "$${remaining}" sh -c '
-            git clone --no-checkout --depth 1 https://git.home.arpa/HOMESERVERSLTD/wukong-staff.git .ci-wukong-staff &&
-            git -C .ci-wukong-staff fetch --depth 1 origin "$${WUKONG_STAFF_SHA}" &&
-            git -C .ci-wukong-staff checkout --detach "$${WUKONG_STAFF_SHA}"
+            git clone --no-checkout --depth 1 "$${CI_POOL_REPO_URL}" .ci-pool &&
+            git -C .ci-pool fetch --depth 1 origin "$${WUKONG_STAFF_SHA}" &&
+            git -C .ci-pool checkout --detach "$${WUKONG_STAFF_SHA}"
           ' 2>&1 >/dev/null); then
             break
           else
@@ -103,7 +119,7 @@ steps:
             printf '%s\n' "$${error}" >&2
             exit "$${status}"
           fi
-          rm -rf .ci-wukong-staff
+          rm -rf .ci-pool
           wait=$${delay}
           if [ "$${wait}" -gt "$${remaining}" ]; then wait=$${remaining}; fi
           sleep "$${wait}"
@@ -114,9 +130,9 @@ steps:
             exit "$${status}"
           fi
         done
-        test "$(git -C .ci-wukong-staff rev-parse HEAD)" = "$${WUKONG_STAFF_SHA}"
-        WUKONG_MEMBER_ROOT="$${PWD}" exec sh .ci-wukong-staff/ci/mgla/pipeline.sh
-  - name: make-modern-mgla
+        test "$(git -C .ci-pool rev-parse HEAD)" = "$${WUKONG_STAFF_SHA}"
+        WUKONG_MEMBER_ROOT="$${PWD}" exec sh .ci-pool/ci/mgla/pipeline.sh
+  - name: admit-mgla
     image: python:3.12-alpine
     backend_options:
       docker:
@@ -126,17 +142,15 @@ steps:
         event: push
         branch: main
     environment:
-      KETHER_URL:
-        from_secret: KETHER_URL
+      CI_CONTROL_URL:
+        from_secret: CI_CONTROL_URL
+      CI_ADMIT_PATH:
+        from_secret: CI_ADMIT_PATH
     commands:
       - |
         set -eu
-        KETHER_ENDPOINT="$${KETHER_URL:-}"
-        KETHER_ENDPOINT="$${KETHER_ENDPOINT%/}"
-        if [ -z "$${KETHER_ENDPOINT}" ]; then
-          KETHER_ENDPOINT="http://192.168.123.1:7100"
-        fi
-        export KETHER_ENDPOINT
+        : "$${CI_CONTROL_URL:?CI_CONTROL_URL is required}"
+        : "$${CI_ADMIT_PATH:?CI_ADMIT_PATH is required}"
         python3 - <<'PY'
         import http.client
         import json
@@ -146,7 +160,7 @@ steps:
         import urllib.error
         import urllib.request
 
-        endpoint = os.environ["KETHER_ENDPOINT"].rstrip("/") + "/v1/make-modern/admit"
+        endpoint = os.environ["CI_CONTROL_URL"].rstrip("/") + os.environ["CI_ADMIT_PATH"]
         payload = {
             "unit": "mgla",
             "source": {
@@ -170,15 +184,15 @@ steps:
                 status, raw = exc.code, exc.read()
             except (urllib.error.URLError, http.client.RemoteDisconnected, TimeoutError, OSError) as exc:
                 status, raw = 0, b""
-                print(f"mgla make-modern: transport error: {exc}", file=sys.stderr)
-            print(f"mgla make-modern: attempt {attempt}/5 http_status={status}")
+                print(f"admit-mgla: transport error: {exc}", file=sys.stderr)
+            print(f"admit-mgla: attempt {attempt}/5 http_status={status}")
             if raw:
                 print(raw[:4096].decode("utf-8", errors="replace"))
             if 200 <= status < 300:
-                print("mgla make-modern: admitted by Kether; Kether owns closure")
+                print("admit-mgla: admission accepted; control service owns closure")
                 break
             if status not in (0, 502, 503, 504) or attempt == 5:
-                raise SystemExit(f"mgla make-modern: admission failed with HTTP {status}")
+                raise SystemExit(f"admit-mgla: admission failed with HTTP {status}")
             time.sleep(delay)
         PY
   - name: ci-outcome-mgla
@@ -191,19 +205,23 @@ steps:
         event: push
         branch: main
     environment:
-      KETHER_URL:
-        from_secret: KETHER_URL
+      CI_CONTROL_URL:
+        from_secret: CI_CONTROL_URL
+      CI_OUTCOME_SCHEMA_URL:
+        from_secret: CI_OUTCOME_SCHEMA_URL
+      CI_OUTCOME_SCHEMA_ID:
+        from_secret: CI_OUTCOME_SCHEMA_ID
+      CI_FORGE_ORIGIN:
+        from_secret: CI_FORGE_ORIGIN
       FORGEJO_TOKEN:
         from_secret: FORGEJO_TOKEN
     commands:
       - |
         set -eu
-        KETHER_ENDPOINT="$${KETHER_URL:-}"
-        KETHER_ENDPOINT="$${KETHER_ENDPOINT%/}"
-        if [ -z "$${KETHER_ENDPOINT}" ]; then
-          KETHER_ENDPOINT="http://192.168.123.1:7100"
-        fi
-        export KETHER_ENDPOINT
+        : "$${CI_CONTROL_URL:?CI_CONTROL_URL is required}"
+        : "$${CI_OUTCOME_SCHEMA_URL:?CI_OUTCOME_SCHEMA_URL is required}"
+        : "$${CI_OUTCOME_SCHEMA_ID:?CI_OUTCOME_SCHEMA_ID is required}"
+        : "$${CI_FORGE_ORIGIN:?CI_FORGE_ORIGIN is required}"
         python3 - <<'PY'
         import http.client
         import json
@@ -212,11 +230,13 @@ steps:
         import sys
         import tempfile
         import urllib.error
+        import urllib.parse
         import urllib.request
         from datetime import datetime, timezone
 
-        CA_URL = "http://192.168.123.1:7100/v1/trust/ca-bundle"
-        SEAT_URL = "https://git.home.arpa/HOMESERVERSLTD/fulcrum/raw/branch/main/schema/kether.ci_pipeline_outcome.v1.json"
+        CONTROL_URL = os.environ["CI_CONTROL_URL"].rstrip("/")
+        CA_URL = CONTROL_URL + "/v1/trust/ca-bundle"
+        SEAT_URL = os.environ["CI_OUTCOME_SCHEMA_URL"]
         OUTCOME_PATH = "/v1/ci/pipeline-outcome"
 
         class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -227,10 +247,16 @@ steps:
             print(f"ci-outcome-mgla: refusal: {message}", file=sys.stderr)
 
         def load_seat():
+            schema_url = urllib.parse.urlsplit(SEAT_URL)
+            forge_origin = urllib.parse.urlsplit(os.environ["CI_FORGE_ORIGIN"])
+            if (schema_url.scheme != "https" or forge_origin.scheme != "https"
+                    or not schema_url.hostname or schema_url.username is not None
+                    or schema_url.netloc != forge_origin.netloc):
+                raise RuntimeError("schema URL must use the configured HTTPS forge origin")
             token = os.environ.get("FORGEJO_TOKEN", "")
             ca_path = None
             try:
-                with tempfile.NamedTemporaryFile(prefix="kether-ca-", suffix=".pem", delete=False) as ca_file:
+                with tempfile.NamedTemporaryFile(prefix="ci-ca-", suffix=".pem", delete=False) as ca_file:
                     ca_path = ca_file.name
                     ca_request = urllib.request.Request(CA_URL, method="GET")
                     ca_opener = urllib.request.build_opener(NoRedirect())
@@ -265,8 +291,8 @@ steps:
                     except OSError:
                         pass
 
-            if not isinstance(seat, dict) or seat.get("schema") != "kether.ci_pipeline_outcome.v1":
-                raise RuntimeError("seat schema != kether.ci_pipeline_outcome.v1")
+            if not isinstance(seat, dict) or seat.get("schema") != os.environ["CI_OUTCOME_SCHEMA_ID"]:
+                raise RuntimeError("seat schema does not match CI_OUTCOME_SCHEMA_ID")
             report = seat.get("report")
             if not isinstance(report, dict):
                 raise RuntimeError("seat report is invalid")
@@ -319,7 +345,7 @@ steps:
             return payload
 
         def post_outcome(opener, payload):
-            endpoint = os.environ["KETHER_ENDPOINT"].rstrip("/") + OUTCOME_PATH
+            endpoint = CONTROL_URL + OUTCOME_PATH
             request = urllib.request.Request(
                 endpoint,
                 data=json.dumps(payload, separators=(",", ":")).encode("utf-8"),
